@@ -11,6 +11,8 @@ test("build emits the RouteBoard application shell", async () => {
 test("source includes routing, microphone, links, persistence, and portable boards", async () => {
   const page = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
   assert.match(page, /setSinkId/);
+  assert.match(page, /audio\.sinkId !== deviceId/);
+  assert.match(page, /switched to/);
   assert.match(page, /getUserMedia/);
   assert.match(page, /indexedDB\.open/);
   assert.match(page, /routeboard-sounds\.json/);

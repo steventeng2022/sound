@@ -17,7 +17,7 @@ type DeviceOption = { deviceId: string; label: string };
 type MediaDevicesWithOutput = MediaDevices & {
   selectAudioOutput?: (options?: { deviceId?: string }) => Promise<MediaDeviceInfo>;
 };
-type SinkAudio = HTMLAudioElement & { setSinkId?: (deviceId: string) => Promise<void> };
+type SinkAudio = HTMLAudioElement & { setSinkId?: (deviceId: string) => Promise<void>; readonly sinkId?: string };
 
 const DB_NAME = "routeboard-browser";
 const STORE_NAME = "tracks";
@@ -94,6 +94,18 @@ function extractYouTubeId(rawUrl: string) {
     }
   } catch { return null; }
   return null;
+}
+
+async function applySink(audio: SinkAudio, deviceId: string) {
+  if (!deviceId) {
+    if (audio.setSinkId) await audio.setSinkId("");
+    return;
+  }
+  if (!audio.setSinkId) throw new Error("This browser cannot switch speakers. Open RouteBoard in current Chrome or Edge.");
+  await audio.setSinkId(deviceId);
+  if (typeof audio.sinkId === "string" && audio.sinkId !== deviceId) {
+    throw new Error("The browser did not switch to the selected speaker. Pair that output and try again.");
+  }
 }
 
 export default function Home() {
@@ -179,9 +191,12 @@ export default function Home() {
       if (media.selectAudioOutput) {
         const selected = await media.selectAudioOutput();
         await refreshDevices();
-        setNotice(`${selected.label || "Output"} is ready to use.`);
+        setOutputs((current) => current.some((item) => item.deviceId === selected.deviceId)
+          ? current
+          : [...current, { deviceId: selected.deviceId, label: selected.label || "Paired output" }]);
+        setNotice(`${selected.label || "Output"} is paired. Select it on a sound card or the microphone.`);
       } else {
-        await enableDevices();
+        throw new Error("Speaker selection is unavailable here. Open RouteBoard in current Chrome or Edge.");
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "The output was not selected.");
@@ -256,7 +271,7 @@ export default function Home() {
     try {
       const audio = new Audio(getTrackUrl(track)) as SinkAudio;
       audio.preload = "auto";
-      if (track.deviceId && audio.setSinkId) await audio.setSinkId(track.deviceId);
+      await applySink(audio, track.deviceId);
       audio.onended = () => stopTrack(track.id);
       audio.onerror = () => { stopTrack(track.id); setNotice(`Could not decode ${track.name}. Try MP3, WAV, FLAC, or OGG.`); };
       audioElements.current.set(track.id, audio);
@@ -288,11 +303,20 @@ export default function Home() {
   const changeOutput = async (track: Track, deviceId: string) => {
     const device = outputs.find((item) => item.deviceId === deviceId);
     const updated = { ...track, deviceId, deviceLabel: device?.label || "System default" };
-    setTracks((current) => current.map((item) => item.id === track.id ? updated : item));
-    await storeTrack(updated);
+    try {
+      const activeAudio = audioElements.current.get(track.id);
+      if (activeAudio) await applySink(activeAudio, deviceId);
+      setTracks((current) => current.map((item) => item.id === track.id ? updated : item));
+      await storeTrack(updated);
+      setNotice(activeAudio
+        ? `${track.name} switched to ${updated.deviceLabel}.`
+        : `${updated.deviceLabel} selected for ${track.name}. Press Play to test it.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The speaker could not be selected.");
+    }
   };
 
-  const stopMic = useCallback(async () => {
+  const stopMic = useCallback(async (announce = true) => {
     const runtime = micRuntime.current;
     if (!runtime) return;
     runtime.audio.pause();
@@ -301,33 +325,61 @@ export default function Home() {
     await runtime.context.close();
     micRuntime.current = null;
     setMicActive(false);
-    setNotice("Live microphone stopped.");
+    if (announce) setNotice("Live microphone stopped.");
   }, []);
 
-  const startMic = async () => {
-    if (micRuntime.current) await stopMic();
+  const startMic = async (inputId = micInput, outputId = micOutput) => {
+    if (micRuntime.current) await stopMic(false);
+    let stream: MediaStream | null = null;
+    let context: AudioContext | null = null;
+    let audio: SinkAudio | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-        deviceId: micInput ? { exact: micInput } : undefined,
+      stream = await navigator.mediaDevices.getUserMedia({ audio: {
+        deviceId: inputId ? { exact: inputId } : undefined,
         echoCancellation: false, noiseSuppression: false, autoGainControl: false,
       } });
-      const context = new AudioContext({ latencyHint: "interactive" });
+      context = new AudioContext({ latencyHint: "interactive" });
+      if (context.state === "suspended") await context.resume();
       const source = context.createMediaStreamSource(stream);
       const gainNode = context.createGain();
       const destination = context.createMediaStreamDestination();
       gainNode.gain.value = micGain;
       source.connect(gainNode).connect(destination);
-      const audio = new Audio() as SinkAudio;
+      audio = new Audio() as SinkAudio;
       audio.srcObject = destination.stream;
       audio.autoplay = true;
-      if (micOutput && audio.setSinkId) await audio.setSinkId(micOutput);
+      await applySink(audio, outputId);
       await audio.play();
       micRuntime.current = { stream, context, gain: gainNode, audio };
       setMicActive(true);
-      setNotice("Microphone is live. Keep it away from the speaker to prevent feedback.");
+      const inputName = inputs.find((item) => item.deviceId === inputId)?.label || "System default microphone";
+      const outputName = outputs.find((item) => item.deviceId === outputId)?.label || "System default";
+      setNotice(`Microphone is live: ${inputName} → ${outputName}. Keep it away from the speaker.`);
     } catch (error) {
-      await stopMic();
+      audio?.pause();
+      if (audio) audio.srcObject = null;
+      stream?.getTracks().forEach((track) => track.stop());
+      if (context && context.state !== "closed") await context.close();
+      micRuntime.current = null;
+      setMicActive(false);
       setNotice(error instanceof Error ? error.message : "Could not start the microphone.");
+    }
+  };
+
+  const changeMicInput = async (deviceId: string) => {
+    setMicInput(deviceId);
+    if (micActive) await startMic(deviceId, micOutput);
+    else setNotice(`${inputs.find((item) => item.deviceId === deviceId)?.label || "System default microphone"} selected. Press Start mic to test it.`);
+  };
+
+  const changeMicOutput = async (deviceId: string) => {
+    try {
+      if (micRuntime.current) await applySink(micRuntime.current.audio, deviceId);
+      setMicOutput(deviceId);
+      const label = outputs.find((item) => item.deviceId === deviceId)?.label || "System default";
+      setNotice(micRuntime.current ? `Live microphone switched to ${label}.` : `${label} selected for the microphone. Press Start mic to test it.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The microphone output could not be switched.");
     }
   };
 
@@ -416,7 +468,7 @@ export default function Home() {
       <section className="control-strip" aria-label="Board controls">
         <div className="notice"><span className="pulse" /><span>{notice}</span></div>
         <div className="board-actions">
-          <button onClick={enableDevices} disabled={busy}>Enable devices</button><button onClick={exportBoard} disabled={busy}>Save board</button><button onClick={() => importInputRef.current?.click()} disabled={busy}>Load board</button><button onClick={stopAll}>Stop all</button><button className="danger-text" onClick={clearBoard}>Clear</button>
+          <button onClick={enableDevices} disabled={busy}>Unlock microphones</button><button onClick={exportBoard} disabled={busy}>Save board</button><button onClick={() => importInputRef.current?.click()} disabled={busy}>Load board</button><button onClick={stopAll}>Stop all</button><button className="danger-text" onClick={clearBoard}>Clear</button>
         </div>
       </section>
 
@@ -442,10 +494,10 @@ export default function Home() {
       <section className={`mic-panel ${micActive ? "live" : ""}`}>
         <div className="mic-copy"><p className="eyebrow">Live input</p><h2><span className="mic-symbol">●</span> Microphone monitor</h2><p>Route a mic to any available output. Bluetooth adds delay; wired audio is best for singing.</p></div>
         <div className="mic-controls">
-          <label>Input<select value={micInput} onChange={(event) => setMicInput(event.target.value)} disabled={micActive}><option value="">System default microphone</option>{inputs.map((device) => <option value={device.deviceId} key={device.deviceId}>{device.label}</option>)}</select></label>
-          <label>Output<select value={micOutput} onChange={(event) => setMicOutput(event.target.value)} disabled={micActive}>{outputOptions.map((device) => <option value={device.deviceId} key={`mic-${device.deviceId}`}>{device.label}</option>)}</select></label>
+          <label>Input<select value={micInput} onChange={(event) => void changeMicInput(event.target.value)}><option value="">System default microphone</option>{inputs.map((device) => <option value={device.deviceId} key={device.deviceId}>{device.label}</option>)}</select></label>
+          <label>Output<select value={micOutput} onChange={(event) => void changeMicOutput(event.target.value)}>{outputOptions.map((device) => <option value={device.deviceId} key={`mic-${device.deviceId}`}>{device.label}</option>)}</select></label>
           <label className="gain-label">Gain <span>{Math.round(micGain * 100)}%</span><input type="range" min="0" max="1.5" step="0.05" value={micGain} onChange={(event) => setMicGain(Number(event.target.value))} /></label>
-          <button className={`mic-button ${micActive ? "active" : ""}`} onClick={micActive ? stopMic : startMic}>{micActive ? "■ Stop mic" : "● Start mic"}</button>
+          <button className={`mic-button ${micActive ? "active" : ""}`} onClick={() => void (micActive ? stopMic() : startMic())}>{micActive ? "■ Stop mic" : "● Start mic"}</button>
         </div>
       </section>
 
