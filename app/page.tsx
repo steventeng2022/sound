@@ -92,11 +92,11 @@ export default function Home() {
   const refreshDevices = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
     const devices = await navigator.mediaDevices.enumerateDevices();
-    const outputDevices = devices.filter((device) => device.kind === "audiooutput").map((device, index) => ({
+    const outputDevices = devices.filter((device) => device.kind === "audiooutput" && device.deviceId).map((device, index) => ({
       deviceId: device.deviceId,
       label: device.label || `Speaker ${index + 1}`,
     }));
-    const inputDevices = devices.filter((device) => device.kind === "audioinput").map((device, index) => ({
+    const inputDevices = devices.filter((device) => device.kind === "audioinput" && device.deviceId).map((device, index) => ({
       deviceId: device.deviceId,
       label: device.label || `Microphone ${index + 1}`,
     }));

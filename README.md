@@ -20,3 +20,5 @@ npm run build
 ```
 
 Deploy the generated `dist` directory. Files selected by the user remain in their browser and are not uploaded.
+
+For Cloudflare Workers Builds, use `npm run build` as the build command and `npx wrangler deploy` as the deploy command. The included `wrangler.jsonc` serves `dist` as a single-page application.
