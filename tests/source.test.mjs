@@ -8,11 +8,14 @@ test("build emits the RouteBoard application shell", async () => {
   assert.match(html, /id="root"/);
 });
 
-test("source includes routing, microphone, persistence, and portable boards", async () => {
+test("source includes routing, microphone, links, persistence, and portable boards", async () => {
   const page = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
   assert.match(page, /setSinkId/);
   assert.match(page, /getUserMedia/);
   assert.match(page, /indexedDB\.open/);
   assert.match(page, /routeboard-sounds\.json/);
-  assert.match(page, /Files stay in your browser/);
+  assert.match(page, /extractYouTubeId/);
+  assert.match(page, /youtube\.com\/embed/);
+  assert.match(page, /Add link/);
+  assert.match(page, /Local files stay in your browser/);
 });
